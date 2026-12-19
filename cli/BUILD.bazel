@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "bean_check",
+    deps = [
+        "@rattle//library/std",
+        "//:rattle_beancount",
+        "@rattle_fin//money:fin_money",
+        "@rattle_fin//ledger:fin_ledger",
+        "@rattle_fin//lots:fin_lots",
+    ],
+)

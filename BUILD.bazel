@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "rattle_beancount",
+    deps = [
+        "@rattle//library/std",
+        "@rattle_fin//money:fin_money",
+        "@rattle_fin//ledger:fin_ledger",
+        "@rattle_fin//lots:fin_lots",
+    ],
+)
+
+rattle_test(
+    name = "rattle_beancount_test",
+    size = "small",
+    crate = ":rattle_beancount",
+)

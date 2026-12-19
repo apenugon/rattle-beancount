@@ -1,0 +1,18 @@
+module(
+    name = "rattle_beancount",
+    version = "0.1.0",
+)
+
+bazel_dep(name = "rattle", version = "0.1.0")
+
+local_path_override(
+    module_name = "rattle",
+    path = "../rattle/rattle",
+)
+
+bazel_dep(name = "rattle_fin", version = "0.1.0")
+
+local_path_override(
+    module_name = "rattle_fin",
+    path = "../rattle-fin",
+)

@@ -1,0 +1,11 @@
+-- Copyright 2026 rattle-beancount contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Mathematical specifications for rattle-beancount (re-exported from rattle-fin).
+
+pub from Rattle.fin_money.specs use ValueEq, upscale_preserves_value
+pub from Rattle.fin_ledger.specs use
+    IsBalanced, PostingVal, balanced_append, currency_sum, empty_balanced, interpolate_balances
+pub from Rattle.fin_lots.specs use
+    AllPositiveUnits, LotVal, partial_head_conserves, partial_lot_conserves,
+    split_preserves_cost_basis, total_cost, total_units
