@@ -21,6 +21,9 @@ use fin_lots::{
 pub use fin_ledger::Posting as LedgerPosting;
 pub use fin_lots::{BookingMethod, Lot as LotInfo, RealizedDisposal};
 
+ghost { from Rattle.rattle_beancount.types use Amount };
+ghost { from RattleIntegers.Integer use pos };
+
 /// Unique account identifier (maps to beancount's account name string).
 pub type AccountId = u32;
 
@@ -67,7 +70,12 @@ impl Amount {
     }
 
     #[total]
-    pub fn new(units: i128, currency_id: CurrencyId, scale: u8) -> Result<Amount, BeancountError> {
+    pub fn new(units: i128, currency_id: CurrencyId, scale: u8) -> Result<Amount, BeancountError>
+        ensures {
+            (a : Amount) → result ≡ Ok a →
+            (a.units ≡ units) × (a.currency_id ≡ currency_id) × (a.scale ≡ scale) × (a.scale ≤ 18)
+        }
+    {
         if scale > 18 {
             return Err(BeancountError::from_fin(FinError::InvalidScale));
         }
@@ -163,7 +171,9 @@ impl CostSpec {
     ///
     /// Uses checked multiplication to guarantee zero silent overflow.
     #[total]
-    pub fn total_cost(&self, units: i128) -> Result<i128, BeancountError> {
+    pub fn total_cost(&self, units: i128) -> Result<i128, BeancountError>
+        ensures { (tc : ℤ) → result ≡ Ok tc → tc ≡ self.now.cost_per_unit *ℤ units }
+    {
         match self.cost_per_unit.checked_mul(units) {
             Some(total) => Ok(total),
             None => Err(BeancountError::from_fin(FinError::Overflow)),
@@ -430,7 +440,13 @@ impl PostingInfo {
 
     /// Convert to a fin_ledger::Posting for balance validation.
     #[total]
-    pub fn to_ledger_posting(self) -> Posting {
+    pub fn to_ledger_posting(self) -> Posting
+        ensures {
+            (result.account_id ≡ self.account_id)
+            × (result.currency_id ≡ self.currency_id)
+            × (result.amount ≡ self.units)
+        }
+    {
         Posting {
             account_id: self.account_id,
             currency_id: self.currency_id,
@@ -593,9 +609,11 @@ impl LedgerBook {
         self.trial_balance.balance_of(account_id, currency_id)
     }
 
-    /// Verify the global zero-sum accounting identity.
+    /// Verify the global zero-sum accounting identity (guaranteed == 0 by TrialBalance's ghost invariant!).
     #[total]
-    pub fn verify_trial_balance(&self, currency_id: CurrencyId) -> Result<i128, BeancountError> {
+    pub fn verify_trial_balance(&self, currency_id: CurrencyId) -> Result<i128, BeancountError>
+        ensures { (v : ℤ) → result ≡ Ok v → v ≡ pos 0 }
+    {
         match self.trial_balance.total_for_currency(currency_id) {
             Ok(v) => Ok(v),
             Err(e) => Err(BeancountError::from_fin(e)),
