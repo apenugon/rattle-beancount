@@ -21,7 +21,11 @@ use fin_lots::{
 pub use fin_ledger::Posting as LedgerPosting;
 pub use fin_lots::{BookingMethod, Lot as LotInfo, RealizedDisposal};
 
-ghost { from Rattle.rattle_beancount.types use Amount };
+ghost { from Rattle.fin_money.types use FinError };
+ghost { from Rattle.fin_ledger.specs use AllCurZero };
+ghost { from Rattle.fin_ledger.types use Posting, AccountBalance };
+ghost { from Rattle.fin_lots.types use RealizedDisposal };
+ghost { from Rattle.rattle_beancount.types use Amount, BeancountError, MoneyError, CostSpec, Position, MatchResult, Ignored, PostingInfo, Transaction, BalanceDirective };
 ghost { from RattleIntegers.Integer use pos };
 
 /// Unique account identifier (maps to beancount's account name string).
@@ -45,7 +49,9 @@ pub enum BeancountError {
 
 impl BeancountError {
     #[total]
-    pub fn from_fin(e: FinError) -> BeancountError {
+    pub fn from_fin(e: FinError) -> BeancountError
+        ensures { result ≡ MoneyError e }
+    {
         BeancountError::MoneyError(e)
     }
 }
@@ -65,7 +71,9 @@ pub struct Amount {
 
 impl Amount {
     #[total]
-    pub fn zero(currency_id: CurrencyId) -> Amount {
+    pub fn zero(currency_id: CurrencyId) -> Amount
+        ensures { (result.units ≡ pos 0) × (result.currency_id ≡ currency_id) × (result.scale ≡ 2) }
+    {
         Amount { units: 0, currency_id, scale: 2 }
     }
 
@@ -83,12 +91,21 @@ impl Amount {
     }
 
     #[total]
-    pub fn from_money(m: Money) -> Amount {
+    pub fn from_money(m: Money) -> Amount
+        ensures { (result.units ≡ m.amount) × (result.currency_id ≡ m.currency.code) × (result.scale ≡ m.scale) }
+    {
         Amount { units: m.amount, currency_id: m.currency.code, scale: m.scale }
     }
 
     #[total]
-    pub fn to_money(self) -> Result<Money, BeancountError> {
+    pub fn to_money(self) -> Result<Money, BeancountError>
+        ensures {
+            elim result [
+              | Err _ ↦ ⊤
+              | Ok m ↦ (m.amount ≡ self.units) × (m.currency.code ≡ self.currency_id) × (m.scale ≡ self.scale) × (m.scale ≤ 18)
+            ]
+        }
+    {
         let cur = match Currency::from_code(self.currency_id) {
             Some(c) => c,
             None => return Err(BeancountError::from_fin(FinError::InvalidCurrency)),
@@ -100,12 +117,21 @@ impl Amount {
     }
 
     #[total]
-    pub fn is_zero(&self) -> bool {
+    pub fn is_zero(&self) -> bool
+        ensures { (result ≡ true → self.now.units ≡ pos 0) × (self.now.units ≡ pos 0 → result ≡ true) }
+    {
         self.units == 0
     }
 
     #[total]
-    pub fn add(self, other: Amount) -> Result<Amount, BeancountError> {
+    pub fn add(self, other: Amount) -> Result<Amount, BeancountError>
+        ensures {
+            elim result [
+              | Err _ ↦ ⊤
+              | Ok a ↦ (a.currency_id ≡ self.currency_id) × (self.currency_id ≡ other.currency_id) × (self.scale ≤ a.scale) × (other.scale ≤ a.scale)
+            ]
+        }
+    {
         if self.currency_id != other.currency_id {
             return Err(BeancountError::from_fin(FinError::CurrencyMismatch));
         }
@@ -119,7 +145,14 @@ impl Amount {
     }
 
     #[total]
-    pub fn sub(self, other: Amount) -> Result<Amount, BeancountError> {
+    pub fn sub(self, other: Amount) -> Result<Amount, BeancountError>
+        ensures {
+            elim result [
+              | Err _ ↦ ⊤
+              | Ok a ↦ (a.currency_id ≡ self.currency_id) × (self.currency_id ≡ other.currency_id) × (self.scale ≤ a.scale) × (other.scale ≤ a.scale)
+            ]
+        }
+    {
         if self.currency_id != other.currency_id {
             return Err(BeancountError::from_fin(FinError::CurrencyMismatch));
         }
@@ -133,7 +166,14 @@ impl Amount {
     }
 
     #[total]
-    pub fn negate(self) -> Result<Amount, BeancountError> {
+    pub fn negate(self) -> Result<Amount, BeancountError>
+        ensures {
+            elim result [
+              | Err _ ↦ ⊤
+              | Ok a ↦ (a.units +ℤ self.units ≡ pos 0) × (a.currency_id ≡ self.currency_id) × (a.scale ≡ self.scale)
+            ]
+        }
+    {
         let m = self.to_money()?;
         let neg = match m.negate() {
             Ok(v) => v,
@@ -163,7 +203,14 @@ impl CostSpec {
         cost_currency_id: CurrencyId,
         date: u32,
         label: u32,
-    ) -> CostSpec {
+    ) -> CostSpec
+        ensures {
+            (result.cost_per_unit ≡ cost_per_unit)
+            × (result.cost_currency_id ≡ cost_currency_id)
+            × (result.date ≡ date)
+            × (result.label ≡ label)
+        }
+    {
         CostSpec { cost_per_unit, cost_currency_id, date, label }
     }
 
@@ -195,13 +242,23 @@ pub struct Position {
 
 impl Position {
     #[total]
-    pub fn new(units: i128, currency_id: CurrencyId, cost: Option<CostSpec>) -> Position {
+    pub fn new(units: i128, currency_id: CurrencyId, cost: Option<CostSpec>) -> Position
+        ensures { (result.units ≡ units) × (result.currency_id ≡ currency_id) × (result.cost ≡ cost) }
+    {
         Position { units, currency_id, cost }
     }
 
     /// Key for inventory lookup: (currency_id, cost per unit or 0 if no cost, date or 0, label or 0).
     #[total]
-    pub fn cost_key(&self) -> (CurrencyId, i128, u32, u32) {
+    pub fn cost_key(&self) -> (CurrencyId, i128, u32, u32)
+        ensures {
+            (result.0 ≡ self.now.currency_id)
+            × (elim self.now.cost [
+                | None ↦ (result.1 ≡ pos 0) × (result.2 ≡ 0) × (result.3 ≡ 0)
+                | Some c ↦ (result.1 ≡ c.cost_per_unit) × (result.2 ≡ c.date) × (result.3 ≡ c.label)
+            ])
+        }
+    {
         match self.cost {
             Some(c) => (self.currency_id, c.cost_per_unit, c.date, c.label),
             None => (self.currency_id, 0, 0, 0),
@@ -234,12 +291,16 @@ pub struct Inventory {
 
 impl Inventory {
     #[total]
-    pub fn new() -> Inventory {
+    pub fn new() -> Inventory
+        ensures { (length result.inner.books ≡ 0) × (length result.inner.naked ≡ 0) }
+    {
         Inventory { inner: FinInventory::new() }
     }
 
     #[total]
-    pub fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ true → (length self.now.inner.books ≡ 0) × (length self.now.inner.naked ≡ 0) }
+    {
         self.inner.is_empty()
     }
 
@@ -251,19 +312,27 @@ impl Inventory {
     /// FIX (Bug 4): Zero-crossing is rejected when a reduction would make units negative
     /// without a corresponding lot, and acquisition dates are never corrupted.
     #[total]
-    pub fn add_position(&mut self, pos: &Position) -> Result<MatchResult, BeancountError> {
-        match pos.cost {
+    pub fn add_position(&mut self, position: &Position) -> Result<MatchResult, BeancountError>
+        ensures {
+            elim position.now.cost [
+              | None ↦ self.new.inner.books ≡ self.old.inner.books
+              | Some _ ↦ self.new.inner.naked ≡ self.old.inner.naked
+            ]
+        }
+        ensures { position.now.units ≡ pos 0 → elim result [ | Err _ ↦ ⊤ | Ok r ↦ r ≡ Ignored ] }
+    {
+        match position.cost {
             Some(cost) => {
                 // Compute total cost using checked multiplication.
-                let total_cost_result = match cost.total_cost(pos.units) {
+                let total_cost_result = match cost.total_cost(position.units) {
                     Ok(tc) => tc,
                     Err(e) => return Err(e),
                 };
-                if pos.units > 0 {
+                if position.units > 0 {
                     let lot = match Lot::new(
-                        pos.units,
+                        position.units,
                         total_cost_result,
-                        pos.currency_id,
+                        position.currency_id,
                         cost.cost_currency_id,
                         cost.date,
                         cost.label,
@@ -275,13 +344,13 @@ impl Inventory {
                         Ok(()) => Ok(MatchResult::Created),
                         Err(e) => Err(BeancountError::from_fin(e)),
                     }
-                } else if pos.units < 0 {
-                    let sell = match pos.units.checked_neg() {
+                } else if position.units < 0 {
+                    let sell = match position.units.checked_neg() {
                         Some(s) => s,
                         None => return Err(BeancountError::from_fin(FinError::Overflow)),
                     };
                     match self.inner.reduce_lot(
-                        pos.currency_id,
+                        position.currency_id,
                         cost.cost_currency_id,
                         sell,
                         BookingMethod::Fifo,
@@ -296,9 +365,9 @@ impl Inventory {
                 }
             }
             None => {
-                match self.inner.add_naked(pos.currency_id, pos.units) {
+                match self.inner.add_naked(position.currency_id, position.units) {
                     Ok(()) => {
-                        if pos.units == 0 {
+                        if position.units == 0 {
                             Ok(MatchResult::Ignored)
                         } else {
                             Ok(MatchResult::Created)
@@ -323,7 +392,12 @@ impl Inventory {
         sell_units: i128,
         method: BookingMethod,
         match_label: u32,
-    ) -> Result<RealizedDisposal, BeancountError> {
+    ) -> Result<RealizedDisposal, BeancountError>
+        ensures {
+            (self.new.inner.naked ≡ self.old.inner.naked)
+            × ((d : RealizedDisposal) → result ≡ Ok d → d.units_sold ≡ sell_units)
+        }
+    {
         match self.inner.reduce_lot(
             currency_id,
             cost_currency_id,
@@ -350,7 +424,9 @@ impl Inventory {
         cost_currency_id: CurrencyId,
         date: u32,
         label: u32,
-    ) -> Result<(), BeancountError> {
+    ) -> Result<(), BeancountError>
+        ensures { (self.new.inner.naked ≡ self.old.inner.naked) × (length self.old.inner.books ≡ 0 → result ≡ Ok tt) }
+    {
         match self.inner.merge_average_all(date) {
             Ok(()) => Ok(()),
             Err(e) => Err(BeancountError::from_fin(e)),
@@ -369,7 +445,9 @@ impl Inventory {
         num: i128,
         den: i128,
         mode: RoundingMode,
-    ) -> Result<(), BeancountError> {
+    ) -> Result<(), BeancountError>
+        ensures { (self.new.inner.naked ≡ self.old.inner.naked) × (length self.old.inner.books ≡ 0 → result ≡ Ok tt) }
+    {
         match self.inner.apply_split_asset(currency_id, num, den, mode) {
             Ok(()) => Ok(()),
             Err(e) => Err(BeancountError::from_fin(e)),
@@ -382,7 +460,9 @@ impl Inventory {
         &self,
         currency_id: CurrencyId,
         cost_currency_id: CurrencyId,
-    ) -> Result<i128, BeancountError> {
+    ) -> Result<i128, BeancountError>
+        ensures { (length self.now.inner.books ≡ 0) → (length self.now.inner.naked ≡ 0) → result ≡ Ok (pos 0) }
+    {
         match self.inner.total_units_of(currency_id) {
             Ok(v) => Ok(v),
             Err(e) => Err(BeancountError::from_fin(e)),
@@ -395,7 +475,9 @@ impl Inventory {
         &self,
         currency_id: CurrencyId,
         cost_currency_id: CurrencyId,
-    ) -> Result<i128, BeancountError> {
+    ) -> Result<i128, BeancountError>
+        ensures { length self.now.inner.books ≡ 0 → result ≡ Ok (pos 0) }
+    {
         match self.inner.total_cost_of(currency_id, cost_currency_id) {
             Ok(v) => Ok(v),
             Err(e) => Err(BeancountError::from_fin(e)),
@@ -419,7 +501,15 @@ pub struct PostingInfo {
 
 impl PostingInfo {
     #[total]
-    pub fn normal(account_id: AccountId, units: i128, currency_id: CurrencyId) -> PostingInfo {
+    pub fn normal(account_id: AccountId, units: i128, currency_id: CurrencyId) -> PostingInfo
+        ensures {
+            (result.account_id ≡ account_id)
+            × (result.units ≡ units)
+            × (result.currency_id ≡ currency_id)
+            × (result.cost ≡ None)
+            × (result.flag ≡ 0)
+        }
+    {
         PostingInfo { account_id, units, currency_id, cost: None, flag: 0 }
     }
 
@@ -429,12 +519,28 @@ impl PostingInfo {
         units: i128,
         currency_id: CurrencyId,
         cost: CostSpec,
-    ) -> PostingInfo {
+    ) -> PostingInfo
+        ensures {
+            (result.account_id ≡ account_id)
+            × (result.units ≡ units)
+            × (result.currency_id ≡ currency_id)
+            × (result.cost ≡ Some cost)
+            × (result.flag ≡ 0)
+        }
+    {
         PostingInfo { account_id, units, currency_id, cost: Some(cost), flag: 0 }
     }
 
     #[total]
-    pub fn residual(account_id: AccountId, units: i128, currency_id: CurrencyId) -> PostingInfo {
+    pub fn residual(account_id: AccountId, units: i128, currency_id: CurrencyId) -> PostingInfo
+        ensures {
+            (result.account_id ≡ account_id)
+            × (result.units ≡ units)
+            × (result.currency_id ≡ currency_id)
+            × (result.cost ≡ None)
+            × (result.flag ≡ 1)
+        }
+    {
         PostingInfo { account_id, units, currency_id, cost: None, flag: 1 }
     }
 
@@ -469,13 +575,20 @@ pub struct Transaction {
 
 impl Transaction {
     #[total]
-    pub fn new(date: u32, narration: u32, postings: Vec<PostingInfo>) -> Transaction {
+    pub fn new(date: u32, narration: u32, postings: Vec<PostingInfo>) -> Transaction
+        ensures { (result.date ≡ date) × (result.narration ≡ narration) × (result.postings ≡ postings) }
+    {
         Transaction { date, narration, postings }
     }
 
     /// Convert all postings to fin_ledger::Posting for balance checking.
     #[total]
-    pub fn ledger_postings(&self) -> Vec<Posting> {
+    pub fn ledger_postings(&self) -> Vec<Posting>
+        ensures { length self.now.postings ≡ 0 → length result ≡ 0 }
+    {
+        if self.postings.is_empty() {
+            return Vec::new();
+        }
         let mut result: Vec<Posting> = Vec::new();
         for &p in self.postings.as_slice() {
             result.push(p.to_ledger_posting());
@@ -494,7 +607,14 @@ impl Transaction {
 /// penny-siphoning (1000 tx × $0.004 = $4.00 created), fin_ledger::BalancedTx::validate
 /// requires EXACT zero sum — no tolerance loophole whatsoever.
 #[total]
-pub fn validate_transaction(tx: &Transaction) -> Result<BalancedTx, BeancountError> {
+pub fn validate_transaction(tx: &Transaction) -> Result<BalancedTx, BeancountError>
+    ensures {
+        elim result [
+          | Err _ ↦ ⊤
+          | Ok btx ↦ AllCurZero (λ (p : Posting). p.currency_id) (λ (p : Posting). p.amount) btx.postings
+        ]
+    }
+{
     let postings = tx.ledger_postings();
     match BalancedTx::validate(postings) {
         Ok(btx) => Ok(btx),
@@ -516,7 +636,14 @@ pub fn interpolate_residual(
     tx: &Transaction,
     account_id: AccountId,
     currency_id: CurrencyId,
-) -> Result<BalancedTx, BeancountError> {
+) -> Result<BalancedTx, BeancountError>
+    ensures {
+        elim result [
+          | Err _ ↦ ⊤
+          | Ok btx ↦ AllCurZero (λ (p : Posting). p.currency_id) (λ (p : Posting). p.amount) btx.postings
+        ]
+    }
+{
     let postings = tx.ledger_postings();
     match BalancedTx::interpolate(postings, account_id, currency_id) {
         Ok(btx) => Ok(btx),
@@ -544,7 +671,14 @@ impl BalanceDirective {
         currency_id: CurrencyId,
         expected_amount: i128,
         date: u32,
-    ) -> BalanceDirective {
+    ) -> BalanceDirective
+        ensures {
+            (result.account_id ≡ account_id)
+            × (result.currency_id ≡ currency_id)
+            × (result.expected_amount ≡ expected_amount)
+            × (result.date ≡ date)
+        }
+    {
         BalanceDirective { account_id, currency_id, expected_amount, date }
     }
 }
@@ -565,13 +699,22 @@ pub struct LedgerBook {
 
 impl LedgerBook {
     #[total]
-    pub fn new() -> LedgerBook {
+    pub fn new() -> LedgerBook
+        ensures { length result.trial_balance.entries ≡ 0 }
+    {
         LedgerBook { trial_balance: TrialBalance::new() }
     }
 
     /// Apply a validated (balanced) transaction to the ledger.
     #[total]
-    pub fn apply_transaction(&mut self, tx: &BalancedTx) -> Result<(), BeancountError> {
+    pub fn apply_transaction(&mut self, tx: &BalancedTx) -> Result<(), BeancountError>
+        ensures {
+            elim result [
+              | Err _ ↦ self.new.trial_balance.entries ≡ self.old.trial_balance.entries
+              | Ok _ ↦ AllCurZero (λ (e : AccountBalance). e.currency_id) (λ (e : AccountBalance). e.balance) self.new.trial_balance.entries
+            ]
+        }
+    {
         match self.trial_balance.apply(tx) {
             Ok(_) => Ok(()),
             Err(e) => Err(BeancountError::from_fin(e)),
@@ -580,7 +723,14 @@ impl LedgerBook {
 
     /// Apply a raw transaction (validates then applies).
     #[total]
-    pub fn apply_raw_transaction(&mut self, tx: &Transaction) -> Result<(), BeancountError> {
+    pub fn apply_raw_transaction(&mut self, tx: &Transaction) -> Result<(), BeancountError>
+        ensures {
+            elim result [
+              | Err _ ↦ self.new.trial_balance.entries ≡ self.old.trial_balance.entries
+              | Ok _ ↦ AllCurZero (λ (e : AccountBalance). e.currency_id) (λ (e : AccountBalance). e.balance) self.new.trial_balance.entries
+            ]
+        }
+    {
         let btx = validate_transaction(tx)?;
         self.apply_transaction(&btx)
     }
@@ -592,7 +742,9 @@ impl LedgerBook {
     pub fn check_balance_assertion(
         &self,
         directive: &BalanceDirective,
-    ) -> Result<(), BeancountError> {
+    ) -> Result<(), BeancountError>
+        ensures { length self.now.trial_balance.entries ≡ 0 → (result ≡ Ok tt → directive.now.expected_amount ≡ pos 0) }
+    {
         if self
             .trial_balance
             .assert_balance(directive.account_id, directive.currency_id, directive.expected_amount)
@@ -605,7 +757,9 @@ impl LedgerBook {
 
     /// Query the balance of an account/currency pair.
     #[total]
-    pub fn account_balance(&self, account_id: AccountId, currency_id: CurrencyId) -> i128 {
+    pub fn account_balance(&self, account_id: AccountId, currency_id: CurrencyId) -> i128
+        ensures { length self.now.trial_balance.entries ≡ 0 → result ≡ pos 0 }
+    {
         self.trial_balance.balance_of(account_id, currency_id)
     }
 
